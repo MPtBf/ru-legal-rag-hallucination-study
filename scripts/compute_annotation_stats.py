@@ -67,7 +67,7 @@ def main() -> int:
         p, low, high = wilson(k, n)
         print(f"{run:22} {k:3}/{n}  {p * 100:5.1f} %  CI95 {low * 100:4.1f}-{high * 100:4.1f}")
 
-    print("\n== МакНемар (точный) ==")
+    print("\n== МакНемар (точный), поправка Бонферрони для 6 сравнений ==")
     for model in ("GigaChat", "DeepSeek"):
         zero = data[data[RUN] == f"Zero-Shot {model}"].set_index(ID)["hall"]
         naive = data[data[RUN] == f"Naive RAG {model}"].set_index(ID)["hall"]
@@ -80,9 +80,11 @@ def main() -> int:
         for name, (left, right) in pairs.items():
             b01 = int((left & ~right).sum())
             b10 = int((~left & right).sum())
+            p = mcnemar_exact(b01, b10)
+            p_adj = min(1.0, 6 * p)
             print(
                 f"{model:9} {name:12} discordant {b01}+{b10:2}  "
-                f"p={mcnemar_exact(b01, b10):.4f}"
+                f"p={p:.6g}  p_adj={p_adj:.6g}"
             )
             if name in {"Zero-Naive", "Zero-Hybrid"}:
                 print(f"          fixed {b01:3}  added {b10:3}")
