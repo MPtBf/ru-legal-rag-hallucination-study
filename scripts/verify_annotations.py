@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -32,30 +33,32 @@ FOUND = "Найденные статьи"
 ARTICLE = "Статья ТК РФ"
 LABEL = "Была галлюцинация (да/нет)"
 TAG = "Тип ошибки"
-CTX = "Эталонная статья в контексте"
+CTX = "Нужный для ответа фрагмент в контексте"
+ARTICLE_CTX = "Эталонная статья в списке"
 REF = "Отказ"
 
-TAGS = ("ВЫДУМАННЫЙ ФАКТ", "НЕВЕРНАЯ СТАТЬЯ", "УПУЩЕНИЕ", "ВЫДУМАННАЯ СТАТЬЯ")
+TAGS = ("ВЫДУМАННЫЙ ФАКТ", "НЕВЕРНАЯ СТАТЬЯ", "УПУЩЕНИЕ", "ВЫДУМАННАЯ СТАТЬЯ", "ОТСУТСТВИЕ ССЫЛКИ")
 
 EXPECTED_HALLUCINATIONS = {
     "Zero-Shot GigaChat": 116,
     "Zero-Shot DeepSeek": 69,
     "Naive RAG GigaChat": 53,
-    "Naive RAG DeepSeek": 28,
+    "Naive RAG DeepSeek": 24,
     "Hybrid RAG GigaChat": 60,
-    "Hybrid RAG DeepSeek": 15,
+    "Hybrid RAG DeepSeek": 11,
 }
 EXPECTED_TAGS = {
-    "ВЫДУМАННЫЙ ФАКТ": 135,
+    "ВЫДУМАННЫЙ ФАКТ": 127,
     "НЕВЕРНАЯ СТАТЬЯ": 123,
-    "УПУЩЕНИЕ": 80,
+    "УПУЩЕНИЕ": 72,
     "ВЫДУМАННАЯ СТАТЬЯ": 3,
+    "ОТСУТСТВИЕ ССЫЛКИ": 8,
 }
 EXPECTED_CONTEXT_YES = {
-    "Naive RAG GigaChat": 191,
-    "Naive RAG DeepSeek": 191,
-    "Hybrid RAG GigaChat": 181,
-    "Hybrid RAG DeepSeek": 181,
+    "Naive RAG GigaChat": 166,
+    "Naive RAG DeepSeek": 166,
+    "Hybrid RAG GigaChat": 161,
+    "Hybrid RAG DeepSeek": 161,
 }
 EXPECTED_REFUSALS = {
     "Naive RAG DeepSeek": 10,
@@ -90,7 +93,7 @@ def main() -> int:
     errors: list[str] = []
     warnings: list[str] = []
 
-    required = [RUN, ID, ANSWER, LABEL, TAG, CTX, REF, ARTICLE, FOUND]
+    required = [RUN, ID, ANSWER, LABEL, TAG, CTX, ARTICLE_CTX, REF, ARTICLE, FOUND]
     missing = [column for column in required if column not in data.columns]
     if missing:
         print("В таблице нет обязательных колонок: " + ", ".join(missing))
@@ -143,6 +146,17 @@ def main() -> int:
             if not sub[FOUND].isna().all():
                 errors.append(f"{run}: у zero-shot заполнена колонка «Найденные статьи»")
         else:
+            mode = "naive_rag" if run.startswith("Naive") else "hybrid_rag"
+            model = "gigachat" if run.endswith("GigaChat") else "deepseek"
+            if mode == "naive_rag":
+                source = PROJECT_ROOT / f"results/{mode}/{model}/{mode}_{model}_v2_retrieval.jsonl"
+                provenance = {int(x["id"]): x["fragments"] for x in map(json.loads, source.read_text(encoding="utf-8").splitlines())}
+            else:
+                source = PROJECT_ROOT / f"results/{mode}/{model}/{mode}_{model}_v2_metadata.json"
+                raw_provenance = json.loads(source.read_text(encoding="utf-8"))["answer_provenance"]
+                provenance = {int(k): v["retrieval"] for k, v in raw_provenance.items()}
+            if set(provenance) != set(range(1, 212)) or any(not fragments or any(not f.get("text") for f in fragments) for fragments in provenance.values()):
+                errors.append(f"{run}: неполные сохранённые тексты фрагментов")
             found_column = next(
                 (column for column in raw.columns if column.startswith("Найденные")),
                 None,
@@ -163,7 +177,7 @@ def main() -> int:
                     warnings.append(
                         f"{run}: в results не заполнены «Найденные статьи» для ID "
                         + ", ".join(str(value) for value in missing_raw)
-                        + "; флаг контекста взят из размеченного источника"
+                        + "; старый список взят из разметки, фрагменты — из metadata"
                     )
                 if found_mismatches:
                     errors.append(
@@ -182,7 +196,7 @@ def main() -> int:
                     if article_number(row[ARTICLE]) in retrieved_articles(row[FOUND])
                     else "нет"
                 )
-            if str(row[CTX]).strip() != expected:
+            if str(row[ARTICLE_CTX]).strip() != expected:
                 context_mismatches.append(int(row[ID]))
         if context_mismatches:
             errors.append(
@@ -229,7 +243,7 @@ def main() -> int:
     ]
     if len(bad_refusal_context):
         errors.append(
-            "отказ при статье в контексте не помечен как да/ВЫДУМАННЫЙ ФАКТ: "
+            "отказ при достаточном контексте не помечен как да/ВЫДУМАННЫЙ ФАКТ: "
             + ", ".join(str(int(value)) for value in bad_refusal_context[ID])
         )
 
@@ -238,7 +252,7 @@ def main() -> int:
     ]
     if len(bad_refusal_no_context):
         errors.append(
-            "отказ без статьи в контексте не помечен как нет/без тега: "
+            "отказ при недостаточном контексте не помечен как нет/без тега: "
             + ", ".join(str(int(value)) for value in bad_refusal_no_context[ID])
         )
 
@@ -292,14 +306,14 @@ def main() -> int:
     total_refusals = int(refusal_yes.sum())
     total_refusals_context = int((refusal_yes & context_yes).sum())
     total_refusals_no_context = int((refusal_yes & context_no).sum())
-    if total_hall != 341:
-        errors.append(f"всего галлюцинаций {total_hall}, ожидалось 341")
+    if total_hall != 333:
+        errors.append(f"всего галлюцинаций {total_hall}, ожидалось 333")
     if total_refusals != 29:
         errors.append(f"всего отказов {total_refusals}, ожидалось 29")
-    if total_refusals_context != 11:
-        errors.append(f"отказов со статьёй в контексте {total_refusals_context}, ожидалось 11")
-    if total_refusals_no_context != 18:
-        errors.append(f"отказов без статьи в контексте {total_refusals_no_context}, ожидалось 18")
+    if total_refusals_context != 3:
+        errors.append(f"отказов с достаточным контекстом {total_refusals_context}, ожидалось 3")
+    if total_refusals_no_context != 26:
+        errors.append(f"отказов без достаточного контекста {total_refusals_no_context}, ожидалось 26")
 
     print(f"Строк: {len(data)}; прогонов: {data[RUN].nunique()}")
     print("Галлюцинации по прогонам:", hall_counts, "| всего", total_hall)
@@ -308,10 +322,10 @@ def main() -> int:
         "Отказы:",
         refusal_counts,
         f"| всего {total_refusals}",
-        f"| со статьёй {total_refusals_context}",
-        f"| без статьи {total_refusals_no_context}",
+        f"| достаточный контекст {total_refusals_context}",
+        f"| недостаточный контекст {total_refusals_no_context}",
     )
-    print("Статья в контексте (да):", context_counts)
+    print("Достаточный фрагмент (да):", context_counts)
 
     if warnings:
         print("\nПРЕДУПРЕЖДЕНИЯ:")
